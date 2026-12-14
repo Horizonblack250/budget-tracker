@@ -5,6 +5,7 @@ export type Tab = 'home' | 'goals' | 'plan' | 'history';
 export type SheetState =
   | { type: 'expense'; from?: string }
   | { type: 'addMoney'; to: string }
+  | { type: 'transfer'; from?: string }
   | { type: 'newGoal' }
   | null;
 

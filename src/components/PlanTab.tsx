@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
-import type { MonthResult } from '../lib/calc';
-import { fmt, monthLabel, todayISO } from '../lib/format';
-import { newId } from '../lib/plan';
+import { allBuckets, computeMonth, type MonthResult } from '../lib/calc';
+import { fmt, monthLabel, monthOf, todayISO } from '../lib/format';
+import { changePlan, newId } from '../lib/plan';
 import { exportFile, normalize } from '../lib/storage';
 import type { Bucket, Data, Kind } from '../lib/types';
 import type { Account } from '../App';
-import { useDispatch } from '../state/store';
+import { newEntryId, useDispatch } from '../state/store';
 import { Money, NumberField, TextField } from './ui';
 
 const GROUPS: { kind: Kind; title: string; help: string; add: string; newName: string; lockable: boolean }[] = [
@@ -18,6 +18,8 @@ const GROUPS: { kind: Kind; title: string; help: string; add: string; newName: s
 function Row({ b, from, data }: { b: Bucket; from: string; data: Data }) {
   const dispatch = useDispatch();
   const [confirm, setConfirm] = useState(false);
+  const [splitting, setSplitting] = useState(false);
+  const backupName = b.backup ? allBuckets(data).get(b.backup)?.name : undefined;
   const update = (patch: Partial<Bucket>) => dispatch({ type: 'plan', from, op: { type: 'update', id: b.id, patch } });
   const lockable = b.kind === 'fund' || b.kind === 'allowance';
   return (
@@ -73,6 +75,112 @@ function Row({ b, from, data }: { b: Bucket; from: string; data: Data }) {
             ✕
           </button>
         )}
+      </div>
+      {b.kind === 'fund' && !b.group && !splitting && (
+        <p className="prow-note small">
+          <button type="button" className="link" title="Split into two parts, e.g. Perma and Temp" onClick={() => setSplitting(true)}>
+            Split into two parts…
+          </button>
+        </p>
+      )}
+      {b.group && (
+        <p className="prow-note small mute">
+          Part of {b.group}
+          {backupName && ` · when empty, takes from ${backupName} automatically`}
+        </p>
+      )}
+      {splitting && <SplitFund b={b} from={from} data={data} onDone={() => setSplitting(false)} />}
+    </div>
+  );
+}
+
+/** Split one savings fund into two parts (e.g. Perma and Temp travel) shown together, dividing what it already holds. */
+function SplitFund({ b, from, data, onDone }: { b: Bucket; from: string; data: Data; onDone: () => void }) {
+  const dispatch = useDispatch();
+  const base = b.name.replace(/\s*fund$/i, '').trim() || b.name;
+  const [group, setGroup] = useState(base);
+  const [name1, setName1] = useState(`Perma ${base.toLowerCase()}`);
+  const [name2, setName2] = useState(`Temp ${base.toLowerCase()}`);
+  const [amt1, setAmt1] = useState(Math.round(b.amount / 2));
+  const [amt2, setAmt2] = useState(b.amount - Math.round(b.amount / 2));
+  const [backup, setBackup] = useState(true);
+  const balance = computeMonth(data, from).funds.find((f) => f.id === b.id)?.balance ?? 0;
+  const total = amt1 + amt2;
+  const share2 = total > 0 ? Math.round((balance * amt2) / total) : 0;
+  const ok = group.trim() && name1.trim() && name2.trim() && total > 0;
+
+  const split = () => {
+    if (!ok) return;
+    const id2 = newId('fund');
+    const ops = [
+      { type: 'update' as const, id: b.id, patch: { name: name1.trim(), amount: amt1, group: group.trim() } },
+      { type: 'add' as const, bucket: { id: id2, kind: 'fund' as const, name: name2.trim(), amount: amt2, group: group.trim(), locked: b.locked, backup: backup ? b.id : undefined } },
+    ];
+    // After the split both parts get this month's contribution; move enough to end up at the chosen ratio.
+    let after = data;
+    for (const op of ops) after = changePlan(after, from, op);
+    const r = computeMonth(after, from);
+    const bal1 = r.funds.find((f) => f.id === b.id)?.balance ?? 0;
+    const bal2 = r.funds.find((f) => f.id === id2)?.balance ?? 0;
+    const want2 = total > 0 ? Math.round(((bal1 + bal2) * amt2) / total) : 0;
+    const diff = want2 - bal2;
+    const today = todayISO();
+    const date = monthOf(today) === from ? today : `${from}-01`;
+    const entries = diff === 0 ? [] : [{ id: newEntryId(), date, amt: Math.abs(diff), from: diff > 0 ? b.id : id2, to: diff > 0 ? id2 : b.id, note: `${b.name} split` }];
+    dispatch({
+      type: 'batch',
+      label: `split ${b.name} into ${name1.trim()} and ${name2.trim()}`,
+      actions: [...ops.map((op) => ({ type: 'plan' as const, from, op })), ...(entries.length ? [{ type: 'addEntries' as const, entries }] : [])],
+    });
+    onDone();
+  };
+
+  return (
+    <div className="splitbox">
+      <p className="small">
+        Split <strong>{b.name}</strong> into two parts from {monthLabel(from)} on. Each part keeps its own leftover; they show together as one card.
+      </p>
+      <label className="field-label">
+        Shown together as
+        <input className="field" type="text" value={group} onChange={(e) => setGroup(e.target.value)} />
+      </label>
+      <div className="splitparts">
+        <label className="field-label">
+          Part 1
+          <input className="field" type="text" value={name1} onChange={(e) => setName1(e.target.value)} />
+          <span className="rupee">
+            ₹<NumberField aria-label="Part 1 monthly amount" value={amt1} onValue={(n) => setAmt1(n ?? 0)} /> a month
+          </span>
+        </label>
+        <label className="field-label">
+          Part 2
+          <input className="field" type="text" value={name2} onChange={(e) => setName2(e.target.value)} />
+          <span className="rupee">
+            ₹<NumberField aria-label="Part 2 monthly amount" value={amt2} onValue={(n) => setAmt2(n ?? 0)} /> a month
+          </span>
+        </label>
+      </div>
+      {total !== b.amount && (
+        <p className="small mute">
+          Together {fmt(total)} a month (was {fmt(b.amount)}) — free spending changes by {fmt(b.amount - total)}.
+        </p>
+      )}
+      <label className="toggle">
+        <input type="checkbox" checked={backup} onChange={(e) => setBackup(e.target.checked)} />
+        <span>When {name2.trim() || 'part 2'} runs out, take the rest from {name1.trim() || 'part 1'} automatically (you’ll see a note)</span>
+      </label>
+      {balance > 0 && (
+        <p className="small mute">
+          It holds {fmt(balance)} now, divided the same way: about {fmt(balance - share2)} to {name1.trim() || 'part 1'} and {fmt(share2)} to {name2.trim() || 'part 2'}. This shows in History as a move.
+        </p>
+      )}
+      <div className="btnrow">
+        <button type="button" className="primary" disabled={!ok} onClick={split}>
+          Split
+        </button>
+        <button type="button" onClick={onDone}>
+          Cancel
+        </button>
       </div>
     </div>
   );

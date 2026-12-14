@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { computeMonth, coverOptions, sources, type MonthResult, type Source } from '../lib/calc';
+import { computeMonth, coverOptions, planDraw, sources, type Draw, type MonthResult, type Source } from '../lib/calc';
 import { fmt, monthOf, num } from '../lib/format';
 import { newId } from '../lib/plan';
 import { FREE, type Data, type Entry } from '../lib/types';
@@ -20,7 +20,16 @@ function groupSources(list: Source[]): [string, Source[]][] {
   ];
 }
 
-type Shortfall = { from: Source; amt: number; have: number; short: number; options: Source[] };
+/** "Cab (Temp travel ran out)", or just "Temp travel ran out" without a note. */
+const withReason = (note: string, reason: string) => (note ? `${note} (${reason})` : reason[0].toUpperCase() + reason.slice(1));
+
+type Shortfall = { from: Source; amt: number; draws: Draw[]; have: number; short: number; options: Source[] };
+
+/** "Temp travel ran out — ₹1,200 taken from Perma travel" */
+function autoDrawMsg(draws: Draw[]): string {
+  const [first, ...rest] = draws;
+  return `${first.source.name} ${first.amt > 0 ? 'ran out' : 'was empty'} — ${rest.map((d) => `${fmt(d.amt)} taken from ${d.source.name}`).join(', ')}`;
+}
 
 export function ExpenseSheet({ data, view, today, initialFrom, onClose }: { data: Data; view: string; today: string; initialFrom?: string; onClose: () => void }) {
   const dispatch = useDispatch();
@@ -32,32 +41,41 @@ export function ExpenseSheet({ data, view, today, initialFrom, onClose }: { data
   const amtRef = useRef<HTMLInputElement>(null);
 
   const at = useMemo(() => computeMonth(data, monthOf(date)), [data, date]);
-  const list = sources(at).filter((s) => s.kind === 'free' || s.kind === 'allowance' || s.available > 0 || s.id === from);
+  const list = sources(at).filter((s) => s.kind === 'free' || s.kind === 'allowance' || s.available > 0 || s.id === from || !!s.backup);
   const src = list.find((s) => s.id === from) ?? list[0];
+  const a = num(amt);
+  const preview = a > 0 ? planDraw(at, src.id, a) : null;
+  const autoDraws = preview && preview.draws.length > 1 ? preview.draws : null;
 
-  const save = (entries: Entry[]) => {
-    dispatch({ type: 'addEntries', entries });
+  const save = (entries: Entry[], msg?: string) => {
+    dispatch({ type: 'addEntries', entries, msg });
     onClose();
   };
 
+  /** One entry per pot that pays; the ones after the first say what they cover. */
+  const entriesFor = (draws: Draw[], n: string): Entry[] =>
+    draws
+      .map((d, i) => ({ id: newEntryId() + i, date, amt: d.amt, from: d.source.id, note: i ? withReason(n, `${draws[0].source.name} ran out`) : n }))
+      .filter((e) => e.amt > 0);
+
   const submit = () => {
     setWarn(null);
-    const a = num(amt);
     if (a <= 0) return amtRef.current?.focus();
-    const e: Entry = { id: newEntryId(), date, amt: a, from: src.id, note: note.trim() };
-    if (src.available >= a) return save([e]);
-    const have = Math.max(src.available, 0);
-    const short = a - have;
-    setWarn({ from: src, amt: a, have, short, options: coverOptions(at, src.id, short) });
+    const n = note.trim();
+    const { draws, short } = planDraw(at, src.id, a);
+    if (short <= 0) return save(entriesFor(draws, n), draws.length > 1 ? autoDrawMsg(draws) : undefined);
+    const have = a - short;
+    setWarn({ from: src, amt: a, draws, have, short, options: coverOptions(at, draws.map((d) => d.source.id), short) });
   };
 
   const cover = (w: Shortfall, by: Source) => {
     const n = note.trim();
-    const entries: Entry[] = [];
-    if (w.have > 0) entries.push({ id: newEntryId(), date, amt: w.have, from: w.from.id, note: n });
-    entries.push({ id: newEntryId() + 1, date, amt: w.short, from: by.id, note: `${n} (covers ${w.from.name})`.trim() });
-    save(entries);
+    const entries = entriesFor(w.draws, n);
+    entries.push({ id: newEntryId() + entries.length, date, amt: w.short, from: by.id, note: withReason(n, `covers ${w.from.name}`) });
+    save(entries, w.draws.length > 1 ? autoDrawMsg(w.draws) : undefined);
   };
+
+  const drawnFrom = (w: Shortfall) => w.draws.filter((d) => d.amt > 0).map((d) => `${fmt(d.amt)} from ${d.source.name}`).join(' and ');
 
   return (
     <Sheet title="Add expense" onClose={onClose}>
@@ -82,13 +100,25 @@ export function ExpenseSheet({ data, view, today, initialFrom, onClose }: { data
         {warn ? (
           <div className="warn" aria-live="polite">
             <p>
-              <strong>{warn.from.name}</strong> only has {fmt(warn.have)} left.
-              {warn.have > 0 ? ` That ${fmt(warn.have)} comes from it, and the other ${fmt(warn.short)}…` : ` Where should the ${fmt(warn.short)} come from?`}
+              {warn.draws.length > 1 ? (
+                <>
+                  <strong>{warn.from.name}</strong> and its backup don’t have enough. {drawnFrom(warn) ? `${drawnFrom(warn)} goes towards it.` : ''} Where should the other {fmt(warn.short)} come from?
+                </>
+              ) : (
+                <>
+                  <strong>{warn.from.name}</strong> only has {fmt(warn.have)} left.
+                  {warn.have > 0 ? ` That ${fmt(warn.have)} comes from it, and the other ${fmt(warn.short)}…` : ` Where should the ${fmt(warn.short)} come from?`}
+                </>
+              )}
             </p>
             <div className="choices">
               {warn.options.map((o) => (
-                <button key={o.id} type="button" className={o.id === FREE ? 'choice primary' : 'choice'} onClick={() => cover(warn, o)}>
-                  <span>from {o.name}</span>
+                <button key={o.id} type="button" className={o.id === FREE ? 'choice primary' : o.emergency ? 'choice choice-emergency' : 'choice'} onClick={() => cover(warn, o)}>
+                  <span>
+                    from {o.name}
+                    {o.id === FREE && <span className="small block">recommended</span>}
+                    {o.emergency && <span className="small block">only for emergencies</span>}
+                  </span>
                   <span className="small">{fmt(o.available)} left</span>
                 </button>
               ))}
@@ -100,10 +130,81 @@ export function ExpenseSheet({ data, view, today, initialFrom, onClose }: { data
             </div>
           </div>
         ) : (
-          <button type="submit" className="primary wide">
-            Add {num(amt) > 0 ? fmt(num(amt)) : 'expense'}
-          </button>
+          <>
+            {autoDraws && preview && preview.short <= 0 && (
+              <p className="small notice-inline" aria-live="polite">
+                {autoDraws[0].amt > 0 ? `${src.name} only has ${fmt(autoDraws[0].amt)} left` : `${src.name} is empty`}, so {autoDraws.slice(1).map((d) => `${fmt(d.amt)} will come from ${d.source.name}`).join(' and ')} automatically.
+              </p>
+            )}
+            <button type="submit" className="primary wide">
+              Add {a > 0 ? fmt(a) : 'expense'}
+            </button>
+          </>
         )}
+      </form>
+    </Sheet>
+  );
+}
+
+/** Move leftover money out of an allowance (or free spending) into any other pot. */
+export function TransferSheet({ data, view, today, initialFrom, onClose }: { data: Data; view: string; today: string; initialFrom?: string; onClose: () => void }) {
+  const dispatch = useDispatch();
+  const [date, setDate] = useState(defaultDate(view, today));
+  const at = useMemo(() => computeMonth(data, monthOf(date)), [data, date]);
+  const all = sources(at);
+  const fromList = all.filter((s) => s.kind === 'allowance' || s.kind === 'free');
+  const firstWithMoney = fromList.find((s) => s.kind === 'allowance' && s.available > 0) ?? fromList[0];
+  const [from, setFrom] = useState(initialFrom ?? firstWithMoney?.id ?? FREE);
+  const src = fromList.find((s) => s.id === from) ?? fromList[0];
+  const toList = all.filter((s) => s.id !== src.id && (s.kind === 'free' || s.kind === 'allowance' || s.kind === 'goal' || (s.kind === 'fund' && at.funds.some((f) => f.id === s.id && f.active))));
+  const [to, setTo] = useState(src.id === FREE ? '' : FREE);
+  const dst = toList.find((s) => s.id === to) ?? toList[0];
+  const [amt, setAmt] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const a = num(amt);
+  const left = Math.max(0, src.available);
+
+  const submit = () => {
+    if (a <= 0 || !dst) return;
+    if (src.available < a && !confirm) return setConfirm(true);
+    dispatch({ type: 'addEntries', entries: [{ id: newEntryId(), date, amt: a, from: src.id, to: dst.id, note: '' }], msg: `Moved ${fmt(a)} to ${dst.name}` });
+    onClose();
+  };
+
+  return (
+    <Sheet title="Move money" onClose={onClose}>
+      <form noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        <p className="mute small">Have more left in an allowance than you need? Move it somewhere else instead of spending it.</p>
+        <PotPicker
+          label="Move from"
+          groups={[['Spending money', fromList]]}
+          value={src.id}
+          onChange={(id) => { setFrom(id); setConfirm(false); if (id === to) setTo(id === FREE ? '' : FREE); }}
+        />
+        <label className="bigamount">
+          <span>₹</span>
+          <input autoFocus type="number" inputMode="decimal" min={0} step="any" placeholder="0" aria-label="Amount in rupees" value={amt} onChange={(e) => { setAmt(e.target.value); setConfirm(false); }} />
+        </label>
+        {left > 0 && (
+          <div className="quick">
+            <button type="button" className="pill" onClick={() => { setAmt(String(Math.round(left))); setConfirm(false); }}>
+              All {fmt(left)} left
+            </button>
+          </div>
+        )}
+        <PotPicker label="Move to" groups={groupSources(toList)} value={dst?.id ?? ''} onChange={(id) => { setTo(id); setConfirm(false); }} />
+        <label className="field-row">
+          <span className="mute">Date</span>
+          <input type="date" min={`${data.start}-01`} value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+        </label>
+        {confirm && (
+          <p className="warn small" aria-live="polite">
+            {src.name} only has {fmt(src.available)}. Moving {fmt(a)} takes it negative — press again to do it anyway.
+          </p>
+        )}
+        <button type="submit" className="primary wide" disabled={a <= 0 || !dst}>
+          {confirm ? 'Move anyway' : `Move ${a > 0 ? fmt(a) : 'money'}${dst ? ` to ${dst.name}` : ''}`}
+        </button>
       </form>
     </Sheet>
   );

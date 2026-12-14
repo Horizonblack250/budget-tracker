@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { buildup, type FundRow, type MonthResult } from '../lib/calc';
+import { buildup, groupFunds, type FundRow, type MonthResult } from '../lib/calc';
 import { fmt, monthLabel, monthOf } from '../lib/format';
 import { FREE } from '../lib/types';
 import { newEntryId, useDispatch } from '../state/store';
@@ -40,37 +40,9 @@ export function Goals({ months, today }: { months: MonthResult[]; today: string 
           <h2>Savings funds</h2>
           <span className="small mute">get a fixed amount every month · change it in Plan</span>
         </div>
-        {funds.map((f) => (
-          <div key={f.id} className="card goal">
-            <div className="goalhead">
-              <h3>
-                {f.name} <Lock on={f.locked} />
-              </h3>
-              <Money n={f.balance} className="goalamt" />
-            </div>
-            {f.target > 0 && (
-              <>
-                <Bar value={f.balance} max={f.target} kind="goal" />
-                <div className="small mute row-between">
-                  <span>{Math.round(Math.min(100, (f.balance / f.target) * 100))}% of {fmt(f.target)}</span>
-                  <span>{f.balance >= f.target ? 'full ✓' : `${fmt(f.target - f.balance)} to go`}</span>
-                </div>
-              </>
-            )}
-            <p className="small mute">
-              {f.contrib > 0 ? `+${fmt(f.contrib)} from salary in ${monthLabel(r.month)}` : f.planned > 0 ? 'Full — not adding this month' : 'No monthly amount'}
-              {f.withdrawn + f.movedOut > 0 && ` · ${fmt(f.withdrawn + f.movedOut)} taken out`}
-            </p>
-            <div className="btnrow">
-              <button type="button" onClick={() => openSheet({ type: 'addMoney', to: f.id })}>
-                ＋ Add extra
-              </button>
-              <button type="button" onClick={() => openSheet({ type: 'expense', from: f.id })}>
-                Spend from it
-              </button>
-            </div>
-          </div>
-        ))}
+        {groupFunds(funds).map((item) =>
+          item.group ? <FundGroupCard key={item.group} group={item.group} parts={item.parts} balance={item.balance} r={r} /> : <FundCard key={item.parts[0].id} f={item.parts[0]} r={r} />,
+        )}
       </section>
 
       {r.invest.length > 0 && (
@@ -205,6 +177,87 @@ function GoalCard({ g, months, today }: { g: FundRow; months: MonthResult[]; tod
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function fundLine(f: FundRow, r: MonthResult): string {
+  return [
+    f.contrib > 0 ? `+${fmt(f.contrib)} from salary in ${monthLabel(r.month)}` : f.planned > 0 ? 'Full — not adding this month' : 'No monthly amount',
+    f.withdrawn + f.movedOut > 0 ? `${fmt(f.withdrawn + f.movedOut)} taken out` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function FundCard({ f, r }: { f: FundRow; r: MonthResult }) {
+  const { openSheet } = useUI();
+  return (
+    <div className="card goal">
+      <div className="goalhead">
+        <h3>
+          {f.name} <Lock on={f.locked} />
+        </h3>
+        <Money n={f.balance} className="goalamt" />
+      </div>
+      {f.target > 0 && (
+        <>
+          <Bar value={f.balance} max={f.target} kind="goal" />
+          <div className="small mute row-between">
+            <span>{Math.round(Math.min(100, (f.balance / f.target) * 100))}% of {fmt(f.target)}</span>
+            <span>{f.balance >= f.target ? 'full ✓' : `${fmt(f.target - f.balance)} to go`}</span>
+          </div>
+        </>
+      )}
+      <p className="small mute">{fundLine(f, r)}</p>
+      <div className="btnrow">
+        <button type="button" onClick={() => openSheet({ type: 'addMoney', to: f.id })}>
+          ＋ Add extra
+        </button>
+        <button type="button" onClick={() => openSheet({ type: 'expense', from: f.id })}>
+          Spend from it
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A fund split into parts (Perma + Temp travel): one card, each part with its own balance. */
+function FundGroupCard({ group, parts, balance, r }: { group: string; parts: FundRow[]; balance: number; r: MonthResult }) {
+  const { openSheet } = useUI();
+  const name = (id?: string) => parts.find((p) => p.id === id)?.name ?? r.funds.find((f) => f.id === id)?.name;
+  return (
+    <div className="card goal">
+      <div className="goalhead">
+        <h3>{group}</h3>
+        <Money n={balance} className="goalamt" />
+      </div>
+      <div className="parts">
+        {parts.map((p) => (
+          <div key={p.id} className="part">
+            <div className="row-between">
+              <span className="strong">
+                {p.name} <Lock on={p.locked} />
+              </span>
+              <Money n={p.balance} className="strong" />
+            </div>
+            <p className="small mute">
+              {fundLine(p, r)}
+              {p.backup && name(p.backup) && <span className="block">When empty, takes from {name(p.backup)} automatically</span>}
+            </p>
+            {p.active && (
+              <div className="btnrow">
+                <button type="button" className="small" onClick={() => openSheet({ type: 'expense', from: p.id })}>
+                  Spend from it
+                </button>
+                <button type="button" className="small" onClick={() => openSheet({ type: 'addMoney', to: p.id })}>
+                  ＋ Add extra
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

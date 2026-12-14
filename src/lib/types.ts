@@ -20,6 +20,10 @@ export type Bucket = {
   targetAck?: boolean;
   /** Short description shown under the name. */
   hint?: string;
+  /** Funds only: parts of one fund share a group name (e.g. "Travel") and are shown together. */
+  group?: string;
+  /** When this runs out, the rest of an expense is taken from this bucket automatically. */
+  backup?: string;
 };
 
 export type Plan = {

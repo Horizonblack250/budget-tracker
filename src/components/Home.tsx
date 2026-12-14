@@ -1,4 +1,4 @@
-import { targetPrompts, type MonthResult, type PotRow } from '../lib/calc';
+import { groupFunds, targetPrompts, type MonthResult, type PotRow } from '../lib/calc';
 import { daysInMonth, fmt, monthLabel } from '../lib/format';
 import type { Data } from '../lib/types';
 import { useDispatch } from '../state/store';
@@ -24,7 +24,17 @@ export function Home({ data, r, today }: { data: Data; r: MonthResult; today: st
       <section className="section">
         <div className="sectionhead">
           <h2>Allowances</h2>
-          <span className="small mute">tap one to log a spend</span>
+          <span className="small mute">
+            tap one to log a spend
+            {r.allowances.length > 0 && (
+              <>
+                {' · '}
+                <button type="button" className="link" onClick={() => openSheet({ type: 'transfer' })}>
+                  ⇄ Move money
+                </button>
+              </>
+            )}
+          </span>
         </div>
         <div className="tiles">
           {r.allowances.map((p) => (
@@ -47,17 +57,29 @@ export function Home({ data, r, today }: { data: Data; r: MonthResult; today: st
             </button>
           </div>
           <div className="card list">
-            {savings.map((f) => (
-              <button key={f.id} type="button" className="listrow" onClick={() => setTab('goals')}>
-                <span>
-                  {f.name} <Lock on={f.locked} />
-                </span>
-                <span className="listright">
-                  <Money n={f.balance} className="strong" />
-                  {f.target > 0 && <Bar value={f.balance} max={f.target} kind="goal" />}
-                </span>
-              </button>
-            ))}
+            {groupFunds(savings).map((item) =>
+              item.group ? (
+                <button key={item.group} type="button" className="listrow" onClick={() => setTab('goals')}>
+                  <span>
+                    {item.group}
+                    <span className="small mute block">{item.parts.map((p) => `${p.name} ${fmt(p.balance)}`).join(' · ')}</span>
+                  </span>
+                  <span className="listright">
+                    <Money n={item.balance} className="strong" />
+                  </span>
+                </button>
+              ) : (
+                <button key={item.parts[0].id} type="button" className="listrow" onClick={() => setTab('goals')}>
+                  <span>
+                    {item.parts[0].name} <Lock on={item.parts[0].locked} />
+                  </span>
+                  <span className="listright">
+                    <Money n={item.balance} className="strong" />
+                    {item.parts[0].target > 0 && <Bar value={item.balance} max={item.parts[0].target} kind="goal" />}
+                  </span>
+                </button>
+              ),
+            )}
           </div>
         </section>
       )}

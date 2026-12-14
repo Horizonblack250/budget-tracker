@@ -53,6 +53,10 @@ export type FundRow = {
   balance: number;
   /** In the plan this month (false = removed but still holds a balance). */
   active: boolean;
+  /** Shown together with the other parts of the same group. */
+  group?: string;
+  /** Bucket that pays automatically when this one runs out. */
+  backup?: string;
 };
 
 export type MonthResult = {
@@ -109,6 +113,7 @@ function stepMonth(data: Data, m: string, run: Running, entries: Entry[]): Month
     funds.set(b.id, {
       id: b.id, kind: b.kind === 'goal' ? 'goal' : 'fund', name: b.name, hint: b.hint, locked: !!b.locked, planned, contrib, freed: planned - contrib,
       target, targetAck: !!b.targetAck, withdrawn: 0, movedIn: 0, movedOut: 0, balance: bal + contrib, active: true,
+      group: b.group, backup: b.backup,
     });
   }
   // Removed funds that still hold money stay visible.
@@ -118,7 +123,7 @@ function stepMonth(data: Data, m: string, run: Running, entries: Entry[]): Month
     const b = names.get(id);
     funds.set(id, {
       id, kind: b?.kind === 'goal' ? 'goal' : 'fund', name: b?.name ?? id, locked: !!b?.locked, planned: 0, contrib: 0, freed: 0, target: 0, targetAck: false,
-      withdrawn: 0, movedIn: 0, movedOut: 0, balance: run.fundBal[id], active: false,
+      withdrawn: 0, movedIn: 0, movedOut: 0, balance: run.fundBal[id], active: false, group: b?.group,
     });
   }
 
@@ -203,20 +208,66 @@ export function available(r: MonthResult, id: string): number {
   return f ? f.balance : 0;
 }
 
-export type Source = { id: string; name: string; kind: 'free' | 'allowance' | 'fund' | 'goal'; locked: boolean; available: number };
+export type Source = {
+  id: string;
+  name: string;
+  kind: 'free' | 'allowance' | 'fund' | 'goal';
+  locked: boolean;
+  available: number;
+  /** Takes over automatically when this one runs out. */
+  backup?: string;
+  /** An emergency fund: offered last, and only for emergencies. */
+  emergency?: boolean;
+};
+
+const isEmergency = (name: string) => /emergency/i.test(name);
 
 /** Everything money can be spent from in that month (investments are never a source). */
 export function sources(r: MonthResult): Source[] {
+  const backups = new Map(r.plan.buckets.map((b) => [b.id, b.backup]));
   return [
     { id: FREE, name: r.free.name, kind: 'free' as const, locked: false, available: r.free.left },
-    ...r.allowances.map((a) => ({ id: a.id, name: a.name, kind: 'allowance' as const, locked: a.locked, available: a.left })),
-    ...r.funds.map((f) => ({ id: f.id, name: f.name, kind: f.kind, locked: f.locked, available: f.balance })),
+    ...r.allowances.map((a) => ({ id: a.id, name: a.name, kind: 'allowance' as const, locked: a.locked, available: a.left, backup: backups.get(a.id) })),
+    ...r.funds.map((f) => ({
+      id: f.id, name: f.name, kind: f.kind, locked: f.locked, available: f.balance, backup: f.active ? f.backup : undefined,
+      emergency: f.kind === 'fund' && isEmergency(f.name),
+    })),
   ];
 }
 
-/** Sources that may cover a shortfall of `short` for `chosen`: not locked, not the same, enough money. */
-export function coverOptions(r: MonthResult, chosen: string, short: number): Source[] {
-  return sources(r).filter((s) => s.id !== chosen && !s.locked && s.available >= short);
+/**
+ * Sources that may cover a shortfall of `short`: not locked, not already used, enough money.
+ * Free spending first, then allowances, then savings; emergency funds last.
+ */
+export function coverOptions(r: MonthResult, exclude: string | string[], short: number): Source[] {
+  const skip = new Set(Array.isArray(exclude) ? exclude : [exclude]);
+  const rank = (s: Source) => (s.kind === 'free' ? 0 : s.kind === 'allowance' ? 1 : s.emergency ? 3 : 2);
+  return sources(r)
+    .filter((s) => !skip.has(s.id) && !s.locked && s.available >= short)
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+export type Draw = { source: Source; amt: number };
+
+/**
+ * Split an expense over a source and, when it runs out, its automatic backups (Temp → Perma).
+ * The first draw is always the chosen source (possibly ₹0); later ones only if they pay something.
+ * `short` is what is still uncovered.
+ */
+export function planDraw(r: MonthResult, id: string, amt: number): { draws: Draw[]; short: number } {
+  const all = new Map(sources(r).map((s) => [s.id, s]));
+  const draws: Draw[] = [];
+  let rest = amt;
+  let s = all.get(id);
+  const seen = new Set<string>();
+  while (s && !seen.has(s.id) && (rest > 0 || !draws.length)) {
+    seen.add(s.id);
+    const take = Math.min(rest, Math.max(s.available, 0));
+    if (take > 0 || !draws.length) draws.push({ source: s, amt: take });
+    rest -= take;
+    s = s.backup ? all.get(s.backup) : undefined;
+  }
+  return { draws, short: rest };
 }
 
 /** Funds that are already full at the start of the month and still have a planned contribution nobody decided about. */
@@ -231,6 +282,29 @@ export function buildup(months: MonthResult[], id: string) {
     const f = r.funds.find((x) => x.id === id);
     if (!f) continue;
     out.push({ month: r.month, added: f.contrib + f.movedIn, taken: f.withdrawn + f.movedOut, balance: f.balance });
+  }
+  return out;
+}
+
+export type FundItem = { group: string; parts: FundRow[]; balance: number } | { group?: undefined; parts: [FundRow]; balance: number };
+
+/** Funds in display order, with the parts of a group (Perma + Temp travel) together as one item. */
+export function groupFunds(funds: FundRow[]): FundItem[] {
+  const out: FundItem[] = [];
+  const byGroup = new Map<string, { group: string; parts: FundRow[]; balance: number }>();
+  for (const f of funds) {
+    if (!f.group) {
+      out.push({ parts: [f], balance: f.balance });
+      continue;
+    }
+    let g = byGroup.get(f.group);
+    if (!g) {
+      g = { group: f.group, parts: [], balance: 0 };
+      byGroup.set(f.group, g);
+      out.push(g);
+    }
+    g.parts.push(f);
+    g.balance += f.balance;
   }
   return out;
 }

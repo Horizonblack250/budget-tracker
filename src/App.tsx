@@ -5,7 +5,7 @@ import { Goals } from './components/Goals';
 import { History } from './components/History';
 import { Home } from './components/Home';
 import { PlanTab } from './components/PlanTab';
-import { AddMoneySheet, ExpenseSheet, NewGoalSheet } from './components/Sheets';
+import { AddMoneySheet, ExpenseSheet, NewGoalSheet, TransferSheet } from './components/Sheets';
 import { UndoToast } from './components/ui';
 import { computeMonths } from './lib/calc';
 import { defaultData } from './lib/defaults';
@@ -250,6 +250,7 @@ function Budget({ userId, email }: { userId?: string; email?: string }) {
 
         {sheet?.type === 'expense' && <ExpenseSheet data={state.data} view={state.view} today={today} initialFrom={sheet.from} onClose={closeSheet} />}
         {sheet?.type === 'addMoney' && <AddMoneySheet data={state.data} view={state.view} today={today} to={sheet.to} onClose={closeSheet} />}
+        {sheet?.type === 'transfer' && <TransferSheet data={state.data} view={state.view} today={today} initialFrom={sheet.from} onClose={closeSheet} />}
         {sheet?.type === 'newGoal' && <NewGoalSheet r={r} onClose={closeSheet} />}
         {state.toast && <UndoToast msg={state.toast.msg} stamp={state.toast.key} onUndo={state.toast.canUndo && lastStep ? () => dispatch({ type: 'undo' }) : undefined} onDone={dismissToast} />}
       </UICtx.Provider>
