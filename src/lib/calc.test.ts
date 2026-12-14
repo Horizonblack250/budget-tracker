@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { available, buildup, computeMonth, computeMonths, coverOptions, groupFunds, planDraw, targetPrompts } from './calc';
-import { defaultData } from './defaults';
+import { defaultData, defaultPlan, DEFAULT_START } from './defaults';
+import { splitTravel, TEMP_TRAVEL } from './migrate';
 import { changePlan } from './plan';
 import { normalize } from './storage';
 import { FREE, type Data, type Entry } from './types';
@@ -20,7 +21,7 @@ describe('default month', () => {
     expect(r.free.left).toBe(7650);
   });
   it('funds get their first contribution', () => {
-    expect(r.funds.map((f) => [f.id, f.balance])).toEqual([['emergency', 5000], ['travel', 5000]]);
+    expect(r.funds.map((f) => [f.id, f.balance])).toEqual([['emergency', 5000], ['travel', 3000], [TEMP_TRAVEL, 2000]]);
   });
   it('investments accumulate', () => {
     expect(computeMonth(defaultData(), '2027-03').invest[0].total).toBe(20000);
@@ -53,9 +54,9 @@ describe('funds and goals', () => {
   it('withdrawals touch only the fund', () => {
     const d = withEntries(defaultData(), spend('2026-12-08', 2500, 'travel'));
     const r = computeMonth(d, '2026-12');
-    expect(available(r, 'travel')).toBe(2500);
+    expect(available(r, 'travel')).toBe(500);
     expect(r.free.left).toBe(7650);
-    expect(computeMonth(d, '2027-01').funds.find((f) => f.id === 'travel')!.balance).toBe(7500);
+    expect(computeMonth(d, '2027-01').funds.find((f) => f.id === 'travel')!.balance).toBe(3500);
   });
   it('stops at the target and frees the money', () => {
     // Emergency target 50k at 5k/month: full after 10 months (Dec 2026 – Sep 2027).
@@ -77,9 +78,9 @@ describe('funds and goals', () => {
   });
   it('redirecting from a month on leaves earlier months alone', () => {
     const d = changePlan(defaultData(), '2027-10', { type: 'redirect', fromId: 'emergency', toId: 'travel', amount: 5000 });
-    expect(computeMonth(d, '2027-09').funds.find((f) => f.id === 'travel')!.balance).toBe(50000);
+    expect(computeMonth(d, '2027-09').funds.find((f) => f.id === 'travel')!.balance).toBe(30000);
     const oct = computeMonth(d, '2027-10');
-    expect(oct.funds.find((f) => f.id === 'travel')!.contrib).toBe(10000);
+    expect(oct.funds.find((f) => f.id === 'travel')!.contrib).toBe(8000);
     expect(targetPrompts(oct)).toHaveLength(0);
   });
   it('goals have no monthly amount and fill only from moves', () => {
@@ -162,10 +163,13 @@ describe('moving money out of an allowance', () => {
   });
 });
 
-describe('a fund split into Perma and Temp travel', () => {
+/** Data as it was before Travel was split automatically. */
+const unsplit = (): Data => ({ version: 2, start: DEFAULT_START, plans: { [DEFAULT_START]: defaultPlan() }, opening: {}, ov: {}, entries: [] });
+
+describe('splitting a fund by hand (Plan → Split into two parts)', () => {
   // Travel has 3 months (₹15,000) by Feb; split from Feb as Perma ₹3,000 + Temp ₹2,000, balance 60/40.
   const split = (): Data => {
-    let d = changePlan(defaultData(), '2027-02', { type: 'update', id: 'travel', patch: { name: 'Perma travel', amount: 3000, group: 'Travel' } });
+    let d = changePlan(unsplit(), '2027-02', { type: 'update', id: 'travel', patch: { name: 'Perma travel', amount: 3000, group: 'Travel' } });
     d = changePlan(d, '2027-02', { type: 'add', bucket: { id: 'temp', kind: 'fund', name: 'Temp travel', amount: 2000, group: 'Travel', backup: 'travel' } });
     // After the split: Perma 10,000 + 3,000 = 13,000, Temp 2,000 → total 15,000, Temp should hold 6,000.
     return withEntries(d, move('2027-02-01', 4000, 'travel', 'temp'));
@@ -208,5 +212,40 @@ describe('a fund split into Perma and Temp travel', () => {
   it('pots without a backup are unaffected', () => {
     const r = computeMonth(defaultData(), '2026-12');
     expect(planDraw(r, 'misc', 2000)).toEqual({ draws: [{ source: expect.objectContaining({ id: 'misc' }), amt: 1500 }], short: 500 });
+  });
+});
+
+describe('Travel is split by default', () => {
+  it('new budgets start split: Perma ₹3,000 + Temp ₹2,000, shown as Travel', () => {
+    const r = computeMonth(defaultData(), '2026-12');
+    const travel = r.funds.filter((f) => f.group === 'Travel');
+    expect(travel.map((f) => [f.name, f.contrib])).toEqual([['Perma travel', 3000], ['Temp travel', 2000]]);
+    expect(travel[1].backup).toBe('travel');
+    expect(r.free.al).toBe(7650); // the total is still ₹5,000
+  });
+  it('existing data is split on load, with what Travel already had divided 60/40', () => {
+    const old: Data = { ...unsplit(), opening: { travel: 10000 } };
+    const d = normalize(JSON.parse(JSON.stringify(old)));
+    const r = computeMonth(d, '2026-12');
+    expect(available(r, 'travel')).toBe(6000 + 3000);
+    expect(available(r, TEMP_TRAVEL)).toBe(4000 + 2000);
+  });
+  it('each part carries its own leftover forward', () => {
+    const d = withEntries(defaultData(), spend('2026-12-05', 500, TEMP_TRAVEL), spend('2026-12-06', 1000, 'travel'));
+    const jan = computeMonth(d, '2027-01');
+    const perma = jan.funds.find((f) => f.id === 'travel')!;
+    const temp = jan.funds.find((f) => f.id === TEMP_TRAVEL)!;
+    expect([perma.cin, perma.contrib, perma.balance]).toEqual([2000, 3000, 5000]);
+    expect([temp.cin, temp.contrib, temp.balance]).toEqual([1500, 2000, 3500]);
+  });
+  it('running it again changes nothing', () => {
+    const once = splitTravel(unsplit());
+    expect(splitTravel(once)).toBe(once);
+  });
+  it('a different Travel amount is split 60/40', () => {
+    const old = unsplit();
+    old.plans[DEFAULT_START].buckets.find((b) => b.id === 'travel')!.amount = 4000;
+    const r = computeMonth(splitTravel(old), '2026-12');
+    expect(r.funds.filter((f) => f.group).map((f) => f.contrib)).toEqual([2400, 1600]);
   });
 });

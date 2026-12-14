@@ -39,6 +39,8 @@ export type FundRow = {
   name: string;
   hint?: string;
   locked: boolean;
+  /** Balance carried in from last month (before this month's contribution). */
+  cin: number;
   /** Contribution in the plan. */
   planned: number;
   /** Actually contributed this month (less than planned once the target is reached). */
@@ -111,7 +113,7 @@ function stepMonth(data: Data, m: string, run: Running, entries: Entry[]): Month
     const planned = b.kind === 'goal' ? 0 : b.amount; // goals have no monthly amount
     const contrib = target > 0 ? Math.max(0, Math.min(planned, target - bal)) : planned;
     funds.set(b.id, {
-      id: b.id, kind: b.kind === 'goal' ? 'goal' : 'fund', name: b.name, hint: b.hint, locked: !!b.locked, planned, contrib, freed: planned - contrib,
+      id: b.id, kind: b.kind === 'goal' ? 'goal' : 'fund', name: b.name, hint: b.hint, locked: !!b.locked, cin: bal, planned, contrib, freed: planned - contrib,
       target, targetAck: !!b.targetAck, withdrawn: 0, movedIn: 0, movedOut: 0, balance: bal + contrib, active: true,
       group: b.group, backup: b.backup,
     });
@@ -122,7 +124,7 @@ function stepMonth(data: Data, m: string, run: Running, entries: Entry[]): Month
     if (funds.has(id) || Math.round(run.fundBal[id]) === 0) continue;
     const b = names.get(id);
     funds.set(id, {
-      id, kind: b?.kind === 'goal' ? 'goal' : 'fund', name: b?.name ?? id, locked: !!b?.locked, planned: 0, contrib: 0, freed: 0, target: 0, targetAck: false,
+      id, kind: b?.kind === 'goal' ? 'goal' : 'fund', name: b?.name ?? id, locked: !!b?.locked, cin: run.fundBal[id], planned: 0, contrib: 0, freed: 0, target: 0, targetAck: false,
       withdrawn: 0, movedIn: 0, movedOut: 0, balance: run.fundBal[id], active: false, group: b?.group,
     });
   }

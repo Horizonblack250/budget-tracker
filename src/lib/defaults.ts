@@ -1,3 +1,4 @@
+import { splitTravel } from './migrate';
 import type { Data, Plan } from './types';
 
 export const DEFAULT_START = '2026-12';
@@ -19,12 +20,12 @@ export function defaultPlan(): Plan {
 }
 
 export function defaultData(): Data {
-  return {
+  return splitTravel({
     version: 2,
     start: DEFAULT_START,
     plans: { [DEFAULT_START]: defaultPlan() },
     opening: {},
     ov: {},
     entries: [],
-  };
+  });
 }

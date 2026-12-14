@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { buildup, groupFunds, type FundRow, type MonthResult } from '../lib/calc';
-import { fmt, monthLabel, monthOf } from '../lib/format';
+import { addMonths, fmt, monthLabel, monthOf } from '../lib/format';
 import { FREE } from '../lib/types';
 import { newEntryId, useDispatch } from '../state/store';
 import { useUI } from '../state/ui';
@@ -190,6 +190,20 @@ function fundLine(f: FundRow, r: MonthResult): string {
     .join(' · ');
 }
 
+/** "₹2,000 carried from Nov · +₹3,000 for Dec · ₹500 spent" */
+function partLine(f: FundRow, r: MonthResult): string {
+  const prev = monthLabel(addMonths(r.month, -1)).split(' ')[0];
+  const out = f.withdrawn + f.movedOut;
+  return [
+    Math.round(f.cin) !== 0 ? `${f.cin < 0 ? '−' : ''}${fmt(Math.abs(f.cin))} carried from ${prev}` : `nothing carried from ${prev}`,
+    f.contrib > 0 ? `+${fmt(f.contrib)} for ${monthLabel(r.month).split(' ')[0]}` : '',
+    f.movedIn > 0 ? `+${fmt(f.movedIn)} moved in` : '',
+    out > 0 ? `${fmt(out)} spent` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function FundCard({ f, r }: { f: FundRow; r: MonthResult }) {
   const { openSheet } = useUI();
   return (
@@ -242,7 +256,7 @@ function FundGroupCard({ group, parts, balance, r }: { group: string; parts: Fun
               <Money n={p.balance} className="strong" />
             </div>
             <p className="small mute">
-              {fundLine(p, r)}
+              {partLine(p, r)}
               {p.backup && name(p.backup) && <span className="block">When empty, takes from {name(p.backup)} automatically</span>}
             </p>
             {p.active && (

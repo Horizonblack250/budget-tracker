@@ -1,4 +1,5 @@
 import { defaultData, defaultPlan, DEFAULT_START } from './defaults';
+import { splitTravel } from './migrate';
 import { FREE, type Data, type Entry } from './types';
 
 /**
@@ -58,6 +59,10 @@ function isObj(x: unknown): x is Record<string, unknown> {
 
 /** Accepts this app's format (v2) or the original app's format (v1) and returns clean v2 data. Throws if neither. */
 export function normalize(raw: unknown): Data {
+  return splitTravel(read(raw));
+}
+
+function read(raw: unknown): Data {
   if (!isObj(raw)) throw new Error('Not a budget backup');
   if (raw.version === 2) {
     if (!isObj(raw.plans) || !Array.isArray(raw.entries)) throw new Error('Backup is missing plans or entries');
